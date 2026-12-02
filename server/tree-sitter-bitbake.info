@@ -1,2 +1,2 @@
-"https://api.github.com/repos/idillon-sfl/tree-sitter-bitbake/git/commits/bc577daab90b551ad1dc42c3373db2cb7c43857d"
-tree-sitter-cli "^0.22.6"
+"https://api.github.com/repos/tree-sitter-grammars/tree-sitter-bitbake/git/commits/ac614c6651938a5fdb7ef7b72a8d1399e253119a"
+tree-sitter-cli 0.27.2
