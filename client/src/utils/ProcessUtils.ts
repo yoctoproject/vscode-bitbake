@@ -75,3 +75,42 @@ export async function finishProcessExecution (process: Promise<nodepty.IPty>, ti
     })
   })
 }
+
+/// Run interactive commands, present choices to the user
+export async function interactiveProcessExecution (process: Promise<nodepty.IPty>, timeoutCallback: KillProcessFunction = async (child) => { child.kill() }, timeout = BITBAKE_TIMEOUT): Promise<childProcess.SpawnSyncReturns<Buffer>> {
+  const child = await process
+      let stdout = ''
+      const stderr = ''
+      let stdoutIndex = 0
+      child.onData(async (data) => {
+        stdout += data
+        if(stdout.substring(stdoutIndex).includes("Proceed? (y/N):")) {
+          stdoutIndex = stdout.length
+          const answer = await vscode.window.showQuickPick(
+            ["y\n", "N\n"]
+          ) ?? "N"
+          child.write(answer)
+        }
+      })
+      const completedExecution = new Promise<childProcess.SpawnSyncReturns<Buffer>>((resolve) => {
+        child.onExit((event) => {
+          clearTimeout(timer)
+          const stdoutBuffer = Buffer.from(stdout)
+          const stderrBuffer = Buffer.from(stderr)
+          resolve({
+            pid: child.pid ?? -1,
+            output: [stdoutBuffer, stderrBuffer],
+            stdout: stdoutBuffer,
+            stderr: stderrBuffer,
+            status: event.exitCode,
+            signal: null
+          })
+        })
+      })
+      const timer = setTimeout(() => {
+        void timeoutCallback(child)
+        logger.error(`Process ${child.pid} timed out after ${timeout}ms`)
+        // TODO If we can't terminate, just resolve with the current output
+      }, timeout)
+      return completedExecution
+}

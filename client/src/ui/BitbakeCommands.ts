@@ -21,6 +21,8 @@ import { type BitbakeTerminalProfileProvider, openBitbakeTerminalProfile } from 
 import { BitbakeToaster } from './BitbakeToaster'
 import { type LanguageClient } from 'vscode-languageclient/node'
 import { getVariableValue } from '../language/languageClient'
+import { interactiveProcessExecution } from '../utils/ProcessUtils'
+import { BitbakeTerminal } from './BitbakeTerminal'
 
 let parsingPending = false
 
@@ -45,7 +47,10 @@ export function registerBitbakeCommands (context: vscode.ExtensionContext, bitba
     vscode.commands.registerCommand('bitbake.start-toaster-in-browser', async () => { await bitbakeToaster.startInBrowser() }),
     vscode.commands.registerCommand('bitbake.stop-toaster', async () => { await bitbakeToaster.stop() }),
     vscode.commands.registerCommand('bitbake.clear-workspace-state', async () => { await clearAllWorkspaceState(context) }),
-    vscode.commands.registerCommand('bitbake.examine-dependency-taskexp', async (uri) => { await examineDependenciesTaskexp(bitbakeWorkspace, bitBakeProjectScanner, uri) }),
+    vscode.commands.registerCommand('bitbake.bitbake-setup', async () => {
+      const process = BitbakeTerminal.runProgram("/home/deribaucourt/.local/bin/bitbake-setup", ["init"], {})
+      await interactiveProcessExecution(process)
+    }),
     // Handles enqueued parsing requests (onSave)
     vscode.tasks.onDidEndTask((e) => {
       if (e.execution.task.name === 'Bitbake: Parse') {

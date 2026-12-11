@@ -442,6 +442,12 @@
     ],
     "commands": [
       {
+        "command": "bitbake.bitbake-setup",
+        "title": "BitBake: Initialize workspace with bitbake-setup",
+        "description": "Runs interactive dummy command",
+        "icon": "$(refresh)"
+      },
+      {
         "command": "bitbake.rescan-project",
         "title": "BitBake: Rescan Project",
         "description": "This command rescans the bitbake project.",
