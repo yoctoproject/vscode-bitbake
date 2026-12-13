@@ -28,7 +28,7 @@
     "fast-glob": "^3.3.3",
     "find": "^0.3.0",
     "node-pty": "^1.0.0",
-    "semver": "^7.6.3",
+    "semver": "^7.8.6",
     "vscode-languageclient": "^9.0.1"
   },
   "devDependencies": {
