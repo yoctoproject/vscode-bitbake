@@ -149,6 +149,16 @@ The `VSX_PAT` secret is used for VS Codium / Open-VSX. Instructions:
 Development of this extension happens on [GitHub](https://github.com/yoctoproject/vscode-bitbake).
 Issues and pull requests are welcome.
 
+## AI usage policy
+
+Contributors using AI tools to assist with issues reporting, development, documentation, or any other aspect of this project are welcome to do so, provided that they clearly disclose the use of such tools in their contributions.
+
+Git commits, pull requests, issues, and any other contributions should contain a tag in the form of:
+ - 'AI-Generated: <harness> <version> (<model>)'. Example: AI-Generated: Codex CLI 0.166.0 (gpt-6.1-sol)
+ - 'AI-Assisted: <harness> <version> (<model>)'.
+
+Contributors are still responsible for the accuracy, quality, and originality of their contributions, even when AI tools are used. In particular, they must ensure to understand, verify, and validate any content generated or assisted by AI. During reviews, users must remain able to explain and justify any content submitted.
+
 ## Acknowledgements
 
 * Syntax derived from https://github.com/mholo65/vscode-bitbake, which is licensed under the [MIT License](https://github.com/mholo65/vscode-bitbake/blob/master/LICENSE).
