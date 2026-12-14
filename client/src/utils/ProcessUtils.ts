@@ -44,34 +44,32 @@ export type KillProcessFunction = (child: nodepty.IPty) => Promise<void>
 
 /// Wait for an asynchronous process to finish and return its output
 export async function finishProcessExecution (process: Promise<nodepty.IPty>, timeoutCallback: KillProcessFunction = async (child) => { child.kill() }, timeout = BITBAKE_TIMEOUT): Promise<childProcess.SpawnSyncReturns<Buffer>> {
-  return await new Promise<childProcess.SpawnSyncReturns<Buffer>>((resolve, reject) => {
-    process.then((child) => {
-      let stdout = ''
-      const stderr = ''
-      child.onData((data) => {
-        stdout += data
-      })
-      child.onExit((event) => {
-        clearTimeout(timer)
-        const stdoutBuffer = Buffer.from(stdout)
-        const stderrBuffer = Buffer.from(stderr)
-        resolve({
-          pid: child.pid ?? -1,
-          output: [stdoutBuffer, stderrBuffer],
-          stdout: stdoutBuffer,
-          stderr: stderrBuffer,
-          status: event.exitCode,
-          signal: null
-        })
-      })
-      const timer = setTimeout(() => {
-        void timeoutCallback(child)
-        logger.error(`Process ${child.pid} timed out after ${timeout}ms`)
-        // TODO If we can't terminate, just resolve with the current output
-      }, timeout)
-    },
-    (error) => {
-      reject(error)
+  const child = await process
+  return await new Promise<childProcess.SpawnSyncReturns<Buffer>>((resolve) => {
+    let stdout = ''
+    const stderr = ''
+    const dataSubscription = child.onData((data) => {
+      stdout += data
     })
+    const exitSubscription = child.onExit((event) => {
+      clearTimeout(timer)
+      dataSubscription.dispose()
+      exitSubscription.dispose()
+      const stdoutBuffer = Buffer.from(stdout)
+      const stderrBuffer = Buffer.from(stderr)
+      resolve({
+        pid: child.pid ?? -1,
+        output: [stdoutBuffer, stderrBuffer],
+        stdout: stdoutBuffer,
+        stderr: stderrBuffer,
+        status: event.exitCode,
+        signal: null
+      })
+    })
+    const timer = setTimeout(() => {
+      void timeoutCallback(child)
+      logger.error(`Process ${child.pid} timed out after ${timeout}ms`)
+      // TODO If we can't terminate, just resolve with the current output
+    }, timeout)
   })
 }
