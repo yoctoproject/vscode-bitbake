@@ -6,12 +6,18 @@
 import * as vscode from 'vscode'
 import { runInNewContext } from 'vm'
 import { BitbakePseudoTerminal, BitbakeTerminal } from '../../../ui/BitbakeTerminal'
+import { BitBakeSetupDriver } from '../../../driver/BitBakeSetupDriver'
+import { type ProcessSpawner } from '../../../utils/ProcessFrontend'
 import { BitbakeDriver } from '../../../driver/BitbakeDriver'
-import { finishProcessExecution, pty } from '../../../utils/ProcessUtils'
+import { BITBAKE_EXIT_TIMEOUT, finishProcessExecution, pty, type ProcessExecutionOptions } from '../../../utils/ProcessUtils'
 import { createProcessMock } from '../../utils/processMock'
 import { logger } from '../../../lib/src/utils/OutputLogger'
 
-jest.mock('vscode')
+jest.mock('vscode', () => ({
+  ...jest.requireActual('../../../../../__mocks__/vscode'),
+  // Use real, event-delivering tokens without changing the shared VS Code mock.
+  CancellationTokenSource: jest.requireActual('vscode-jsonrpc').CancellationTokenSource
+}))
 
 function deferred<T> (): { promise: Promise<T>, resolve: (value: T) => void } {
   let resolve!: (value: T) => void
@@ -41,6 +47,16 @@ function cancellationMock (alreadyCancelled = false): {
     subscribe,
     dispose
   }
+}
+
+
+function executeInteractive (spawn: ProcessSpawner, options?: ProcessExecutionOptions) {
+  return finishProcessExecution((attach, cancel, token) => BitbakeTerminal.runProcess(dimensions => {
+    const child = spawn(dimensions)
+    if ('then' in child) { throw new Error('Test adapter requires synchronous spawn') }
+    attach(child)
+    return child
+  }, 'interactive', { cancel, cancellationToken: token, background: true }), options)
 }
 
 // Drain the finite promise chains used by startup/cancellation without timing sleeps.
@@ -928,6 +944,397 @@ describe('BitbakeTerminal process frontend', () => {
     }
     await completed
     expect(frontend.isBusy()).toBe(false)
+  })
+
+  it('connects deferred lifecycle and frontend observers before the first post-spawn continuation', async () => {
+    const process = createProcessMock()
+    let settled = false
+    let observed: unknown
+    const completed = executeInteractive(() => {
+      process.data('before spawn returned')
+      queueMicrotask(() => {
+        observed = {
+          data: jest.mocked(process.child.onData).mock.calls.length,
+          exit: jest.mocked(process.child.onExit).mock.calls.length,
+          settled
+        }
+        process.data('early output')
+        process.exit(0)
+      })
+      return process.child
+    })
+    void completed.then(() => { settled = true })
+    const frontend = terminals[0].pty
+    const output = jest.fn()
+    frontend.onDidWrite(output)
+    frontend.open(undefined)
+    const result = await completed
+    expect(observed).toEqual({ data: 3, exit: 2, settled: false })
+    expect(result.stdout.toString()).toBe('early output')
+    expect(result.outcome).toBe('exited')
+    expect(output).toHaveBeenCalledWith('early output')
+    expect(output).not.toHaveBeenCalledWith('before spawn returned')
+    expect(frontend.isBusy()).toBe(false)
+  })
+
+  it.each(['Ctrl-C', 'close'])('routes managed %s cancellation through the interactive owner exactly once', async action => {
+    const process = createProcessMock()
+    const reply = deferred<{ input: string }>()
+    let token!: vscode.CancellationToken
+    const completed = executeInteractive(() => process.child, {
+      interaction: () => pendingToken => { token = pendingToken; return reply.promise }
+    })
+    const frontend = terminals[0].pty
+    frontend.open(undefined)
+    await nextTurn()
+    process.data('?')
+    let closing: Promise<void> | undefined
+    if (action === 'Ctrl-C') {
+      frontend.handleInput('\x03')
+      frontend.handleInput('\x03')
+    } else {
+      closing = frontend.close()
+    }
+    await nextTurn()
+    expect(token.isCancellationRequested).toBe(true)
+    expect(process.child.kill).toHaveBeenCalledTimes(1)
+    expect(frontend.isBusy()).toBe(true)
+    reply.resolve({ input: 'stale' })
+    process.exit(0)
+    expect((await completed).outcome).toBe('cancelled')
+    await closing
+    expect(process.child.write).not.toHaveBeenCalled()
+    expect(frontend.isBusy()).toBe(false)
+  })
+
+  it('retains terminal custody after lifecycle termination expires without confirmed exit', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] })
+    const process = createProcessMock()
+    const completed = executeInteractive(() => process.child)
+    const rejected = expect(completed).rejects.toThrow('exit was not observed within 30000ms')
+    const frontend = terminals[0].pty
+    frontend.open(undefined)
+    await nextTurn()
+    frontend.handleInput('\x03')
+    await nextTurn()
+    await jest.advanceTimersByTimeAsync(BITBAKE_EXIT_TIMEOUT)
+    await rejected
+    expect(jest.getTimerCount()).toBe(0)
+    expect(frontend.isBusy()).toBe(true)
+    expect(process.child.kill).toHaveBeenCalledTimes(1)
+    await expect(frontend.runProcess(jest.fn(), 'unsafe reuse')).rejects.toThrow('Process already running')
+    const other = createProcessMock()
+    const running = BitbakeTerminal.runProcess(() => other.child, 'other')
+    expect(terminals).toHaveLength(2)
+    terminals[1].pty.open(undefined)
+    await running
+    other.exit(0)
+    process.exit(0)
+    expect(frontend.isBusy()).toBe(false)
+    jest.useRealTimers()
+  })
+
+  it.each(['data', 'exit'])('keeps the frontend handoff safe when lifecycle %s attachment fails', async point => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] })
+    const process = createProcessMock()
+    const error = new Error('lifecycle observer failed')
+    const register = point === 'data' ? process.child.onData : process.child.onExit
+    jest.mocked(register).mockImplementationOnce(() => { throw error })
+    jest.mocked(process.child.kill).mockImplementation(() => {
+      // Termination runs only after the terminal acquired the child and its exit observer.
+      expect(terminals[0].pty.isBusy()).toBe(true)
+      expect(process.child.onExit).toHaveBeenCalledTimes(2)
+    })
+    const completed = executeInteractive(() => process.child)
+    const rejected = expect(completed).rejects.toBe(error)
+    const frontend = terminals[0].pty
+    frontend.open(undefined)
+    await nextTurn()
+    expect(process.child.kill).toHaveBeenCalledTimes(1)
+    expect(frontend.isBusy()).toBe(true)
+    process.exit(0)
+    expect(frontend.isBusy()).toBe(false)
+    if (point === 'exit') { await jest.advanceTimersByTimeAsync(BITBAKE_EXIT_TIMEOUT) }
+    await rejected
+    expect(jest.getTimerCount()).toBe(0)
+    jest.useRealTimers()
+  })
+
+  it('preserves custody and original failure when frontend data attachment fails after lifecycle attachment', async () => {
+    const process = createProcessMock()
+    const onData = jest.mocked(process.child.onData).getMockImplementation()!
+    const error = new Error('frontend observer failed')
+    jest.mocked(process.child.onData).mockImplementationOnce(onData).mockImplementationOnce(() => { throw error })
+    const completed = executeInteractive(() => process.child)
+    const rejected = expect(completed).rejects.toBe(error)
+    const frontend = terminals[0].pty
+    frontend.open(undefined)
+    await nextTurn()
+    expect(frontend.isBusy()).toBe(true)
+    expect(process.child.kill).toHaveBeenCalledTimes(1)
+    await expect(frontend.runProcess(jest.fn(), 'unsafe reuse')).rejects.toThrow('Process already running')
+    process.exit(0)
+    await rejected
+    expect(frontend.isBusy()).toBe(false)
+  })
+
+  it('cancels a queued managed lifecycle on terminal close before any spawn', async () => {
+    const spawn = jest.fn()
+    const completed = executeInteractive(spawn)
+    const rejected = expect(completed).rejects.toThrow('Canceled')
+    await terminals[0].pty.close()
+    await rejected
+    terminals[0].pty.open(undefined)
+    await nextTurn()
+    expect(spawn).not.toHaveBeenCalled()
+    expect(terminals[0].pty.isBusy()).toBe(false)
+  })
+
+  it('bounds total execution while the managed terminal is waiting for readiness', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] })
+    const spawn = jest.fn()
+    const completed = executeInteractive(spawn, { timeout: 5 })
+    const rejected = expect(completed).rejects.toThrow('timed out after 5ms')
+    await jest.advanceTimersByTimeAsync(5)
+    await rejected
+    expect(terminals[0].pty.isBusy()).toBe(false)
+    terminals[0].pty.open(undefined)
+    await nextTurn()
+    expect(spawn).not.toHaveBeenCalled()
+    expect(jest.getTimerCount()).toBe(0)
+    jest.useRealTimers()
+  })
+
+  it('qualifies the registry list legacy handoff through the C2 setup driver with bounded real PTYs', async () => {
+    const driver = new BitBakeSetupDriver()
+    // Substitute only the executable at the PTY boundary: no registry or network access.
+    const realSpawn = pty.spawn
+    let child: ReturnType<typeof pty.spawn> | undefined
+    let exitObserved = false
+    let exitListener: { dispose: () => void } | undefined
+    let observedExit: Promise<void> = Promise.resolve()
+    let spawns = 0
+    const spawn = jest.spyOn(pty, 'spawn').mockImplementation(() => {
+      spawns++
+      child = realSpawn('/bin/sh', ['-c', 'printf registry-handoff'], {})
+      exitObserved = false
+      observedExit = new Promise<void>(resolve => {
+        exitListener = child!.onExit(() => { exitObserved = true; resolve() })
+      })
+      return child
+    })
+    try {
+      for (let iteration = 0; iteration < 10; iteration++) {
+        const running = driver.runBitbakeSetupCommand(['list', '--write-json', '/unused'], 'registry qualification', true)
+        const completed = finishProcessExecution(running, undefined, 2000)
+        terminals[0].pty.open(undefined)
+        const result = await bounded(completed)
+        await bounded(observedExit)
+        expect(result.status).toBe(0)
+        expect(result.stdout.toString()).toBe('registry-handoff')
+        expect(terminals[0].pty.isBusy()).toBe(false)
+        exitListener?.dispose()
+        exitListener = undefined
+      }
+      expect(spawns).toBe(10)
+    } finally {
+      spawn.mockRestore()
+      if (child !== undefined && !exitObserved) {
+        child.kill()
+        await bounded(observedExit)
+      }
+      exitListener?.dispose()
+    }
+  })
+
+  it('characterizes the registry legacy capture boundary with deterministic early output', async () => {
+    const process = createProcessMock()
+    jest.spyOn(pty, 'spawn').mockImplementation(() => {
+      queueMicrotask(() => { process.data('early') })
+      return process.child
+    })
+    const driver = new BitBakeSetupDriver()
+    const running = driver.runBitbakeSetupCommand(['list'], 'registry boundary', true)
+    const completed = finishProcessExecution(running)
+    const output = jest.fn()
+    terminals[0].pty.onDidWrite(output)
+    terminals[0].pty.open(undefined)
+    await nextTurn()
+    // C2 presents early output synchronously; the legacy capture still starts after startup.
+    expect(output).toHaveBeenCalledWith('early')
+    process.data('after startup')
+    process.exit(0)
+    expect((await completed).stdout.toString()).toBe('after startup')
+  })
+
+  it('executes a deferred interaction through a real PTY and observes its actual exit', async () => {
+    let child: ReturnType<typeof pty.spawn> | undefined
+    let exited = false
+    const observed = deferred<void>()
+    let observer: { dispose: () => void } | undefined
+    let buffer = ''
+    let answered = false
+    const completed = executeInteractive(() => {
+      child = pty.spawn('/bin/sh', ['-c', 'printf prompt; IFS= read -r answer; printf "<%s>" "$answer"'], {})
+      observer = child.onExit(() => { exited = true; observed.resolve() })
+      return child
+    }, {
+      timeout: 2000,
+      interaction: data => {
+        buffer += data
+        if (answered || !buffer.includes('prompt')) { return undefined }
+        answered = true
+        return async () => ({ input: 'exact\n' })
+      }
+    })
+    terminals[0].pty.open(undefined)
+    try {
+      const result = await bounded(completed)
+      await bounded(observed.promise)
+      expect(result).toMatchObject({ status: 0, outcome: 'exited' })
+      expect(result.stdout.toString()).toContain('<exact>')
+      expect(terminals[0].pty.isBusy()).toBe(false)
+    } finally {
+      if (child !== undefined && !exited) {
+        child.kill()
+        await bounded(observed.promise)
+      }
+      observer?.dispose()
+    }
+  })
+
+  it('does not release frontend custody when its exit attachment fails even if the lifecycle observes exit', async () => {
+    const process = createProcessMock()
+    const frontend = new BitbakePseudoTerminal()
+    const registerExit = jest.mocked(process.child.onExit).getMockImplementation()!
+    const error = new Error('frontend exit observer failed')
+    jest.mocked(process.child.onExit).mockImplementationOnce(registerExit).mockImplementationOnce(() => { throw error })
+    const completed = finishProcessExecution((attach, cancel, token) => frontend.runProcess(() => {
+      attach(process.child)
+      return process.child
+    }, 'failed frontend', { cancel, cancellationToken: token }))
+    const rejected = expect(completed).rejects.toBe(error)
+    frontend.open(undefined)
+    await nextTurn()
+    expect(process.child.kill).toHaveBeenCalledTimes(1)
+    process.exit(0)
+    await rejected
+    expect(frontend.isBusy()).toBe(true)
+    await expect(frontend.runProcess(jest.fn(), 'unsafe reuse')).rejects.toThrow('Process already running')
+    await frontend.close()
+    expect(frontend.isBusy()).toBe(true)
+  })
+
+  it('terminates a child disclosed by frontend cancellation after a broken starter omits attach', async () => {
+    const process = createProcessMock()
+    const frontend = new BitbakePseudoTerminal()
+    const error = new Error('frontend failed before lifecycle attachment')
+    jest.mocked(process.child.onData).mockImplementationOnce(() => { throw error })
+    const completed = finishProcessExecution((_attach, cancel, token) => frontend.runProcess(
+      () => process.child, 'broken starter', { cancel, cancellationToken: token }
+    ))
+    const rejected = expect(completed).rejects.toBe(error)
+    frontend.open(undefined)
+    await nextTurn()
+    expect(process.child.kill).toHaveBeenCalledTimes(1)
+    expect(frontend.isBusy()).toBe(true)
+    process.exit(0)
+    await rejected
+    expect(frontend.isBusy()).toBe(false)
+    await frontend.close()
+  })
+
+
+  it('R1 F03 retries managed cancellation with deduplication and retains frontend custody until actual exit', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] })
+    const process = createProcessMock()
+    const completed = executeInteractive(() => process.child, { timeout: 1 })
+    const result = completed.catch(error => error)
+    const settlement = jest.fn()
+    void completed.then(settlement, settlement)
+    const frontend = terminals[0].pty
+    frontend.open(undefined)
+    await nextTurn()
+    try {
+      await jest.advanceTimersByTimeAsync(1 + BITBAKE_EXIT_TIMEOUT)
+      const primary = await result
+      expect(primary.message).toBe('Process timed out after 1ms')
+      expect(frontend.isBusy()).toBe(true)
+      expect(process.child.kill).toHaveBeenCalledTimes(1)
+      expect(jest.getTimerCount()).toBe(0)
+      frontend.handleInput('\x03')
+      frontend.handleInput('\x03')
+      await nextTurn()
+      expect(process.child.kill).toHaveBeenCalledTimes(2)
+      expect(frontend.isBusy()).toBe(true)
+      await expect(frontend.runProcess(jest.fn(), 'unsafe reuse')).rejects.toThrow('Process already running')
+      const closing = frontend.close()
+      let closeSettled = false
+      void closing.then(() => { closeSettled = true })
+      await nextTurn()
+      await jest.advanceTimersByTimeAsync(BITBAKE_EXIT_TIMEOUT - 1)
+      expect(closeSettled).toBe(false)
+      expect(process.child.kill).toHaveBeenCalledTimes(2)
+      expect(frontend.isBusy()).toBe(true)
+      await jest.advanceTimersByTimeAsync(1)
+      await closing
+      expect(closeSettled).toBe(true)
+      expect(frontend.isBusy()).toBe(true)
+      expect(jest.getTimerCount()).toBe(0)
+      // A third request gets its own wait; it can complete early only on actual exit.
+      const third = frontend.close()
+      await nextTurn()
+      expect(process.child.kill).toHaveBeenCalledTimes(3)
+      expect(frontend.isBusy()).toBe(true)
+      process.exit(0)
+      await third
+      expect(frontend.isBusy()).toBe(false)
+      expect(jest.getTimerCount()).toBe(0)
+      await frontend.close()
+      expect(process.child.kill).toHaveBeenCalledTimes(3)
+      expect(await result).toBe(primary)
+      expect(settlement).toHaveBeenCalledTimes(1)
+    } finally {
+      process.exit(0)
+    }
+  })
+
+  it('R1 F03 retains frontend custody while a termination operation remains pending beyond its deadline', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] })
+    const process = createProcessMock()
+    const kill = deferred<void>()
+    jest.mocked(process.child.kill).mockImplementationOnce(() => kill.promise)
+    const completed = executeInteractive(() => process.child)
+    const rejected = expect(completed).rejects.toThrow('exit was not observed')
+    const frontend = terminals[0].pty
+    frontend.open(undefined)
+    await nextTurn()
+    frontend.handleInput('\x03')
+    await nextTurn()
+    await jest.advanceTimersByTimeAsync(BITBAKE_EXIT_TIMEOUT)
+    await rejected
+    try {
+      frontend.handleInput('\x03')
+      frontend.handleInput('\x03')
+      await nextTurn()
+      expect(process.child.kill).toHaveBeenCalledTimes(1)
+      expect(frontend.isBusy()).toBe(true)
+      expect(jest.getTimerCount()).toBe(0)
+      kill.resolve()
+      await nextTurn()
+      expect(process.child.kill).toHaveBeenCalledTimes(1)
+      expect(jest.getTimerCount()).toBe(0)
+      frontend.handleInput('\x03')
+      await nextTurn()
+      expect(process.child.kill).toHaveBeenCalledTimes(2)
+      expect(frontend.isBusy()).toBe(true)
+    } finally {
+      process.exit(0)
+      kill.resolve()
+    }
+    await nextTurn()
+    expect(frontend.isBusy()).toBe(false)
+    expect(jest.getTimerCount()).toBe(0)
   })
 
 })

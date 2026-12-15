@@ -15,6 +15,7 @@ export function createProcessMock (): {
   const child = {
     pid: 123,
     kill: jest.fn(),
+    write: jest.fn(),
     resize: jest.fn(),
     onData: jest.fn(listener => {
       events.on('data', listener)
