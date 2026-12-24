@@ -211,6 +211,12 @@
           "default": false,
           "description": "Turn on this setting to stop this extension from modifying the VS Code configuration of the workspace. Note that this will also disable some features related to embedded Python and Shell code."
         },
+        "bitbake.devtoolIdeSdkIDE": {
+          "type": "string",
+          "enum": ["code", "none"],
+          "default": "code",
+          "markdownDescription": "Select the IDE for `devtool ide-sdk`. Choose `none` to generate a generic configuration instead of VS Code configuration files."
+        },
         "bitbake.disableDevtoolDebugBuild": {
           "type": "boolean",
           "default": false,

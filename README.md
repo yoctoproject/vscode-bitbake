@@ -221,6 +221,8 @@ You can also set up the SDK for the recipe by running the `Bitbake: Devtool: Con
  - `bitbake.sdkImage`
  - `bitbake.sshTarget`
 
+**Note:** To preserve your existing `.vscode` files, set `bitbake.devtoolIdeSdkIDE` to `"none"`. This runs `devtool ide-sdk -i none` to generate a generic configuration. The default is `-i code`.
+
 **Note:** This feature depends on poky versions 5.0 and above (`devtool ide-sdk` command). Some recipe classes may not be supported yet. At the time of writing, CMake and Meson recipes are supported.
 
 If your recipe's class is not supported, or you have an older version of poky, the `Bitbake: Devtool: Configure devtool fallback` command will add tasks to build and deploy the package through `devtool build/deploy-target`. Linting, debugging, testing and other advanced features will not be available in this mode.

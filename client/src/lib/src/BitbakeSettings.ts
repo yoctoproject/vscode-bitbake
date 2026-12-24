@@ -17,6 +17,7 @@ export interface BitbakeBuildConfigSettings {
 
 /// Defines the context of a bitbake workspace with all information to call bitbake
 export interface BitbakeSettings extends BitbakeBuildConfigSettings {
+  devtoolIdeSdkIDE?: string
   pathToBitbakeFolder: string
   buildConfigurations?: BitbakeBuildConfigSettings[]
 }
@@ -38,6 +39,7 @@ export function loadBitbakeSettings (settings: Record<string, unknown>, workspac
   const expandedSettings: BitbakeSettings = {
     ...expandBuildConfig(settings, variables),
     disableDevtoolDebugBuild: settings.disableDevtoolDebugBuild === true,
+    devtoolIdeSdkIDE: expandSettingString(settings.devtoolIdeSdkIDE, variables),
     pathToBitbakeFolder: expandSettingPath(settings.pathToBitbakeFolder, variables) ?? workspaceFolder,
     buildConfigurations: expandBuildConfigsSettings(settings.buildConfigurations, variables)
   }
