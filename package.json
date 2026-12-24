@@ -196,6 +196,10 @@
                 "type": "string",
                 "markdownDescription": "Sub-configuration specific setting to replace the main `sshTarget`. See the `bitbake.sshTarget` setting."
               },
+              "disableDevtoolCodeIdeSdk": {
+                "type": "boolean",
+                "markdownDescription": "Override `bitbake.disableDevtoolCodeIdeSdk` for this build configuration."
+              },
               "sdkImage": {
                 "type": "string",
                 "markdownDescription": "Sub-configuration specific setting to replace the main `sdkImage`. See the `bitbake.sdkImage` setting."
@@ -210,6 +214,11 @@
           "type": "boolean",
           "default": false,
           "description": "Turn on this setting to stop this extension from modifying the VS Code configuration of the workspace. Note that this will also disable some features related to embedded Python and Shell code."
+        },
+        "bitbake.disableDevtoolCodeIdeSdk": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Run `devtool ide-sdk -i none` to preserve existing VS Code workspace files."
         },
         "bitbake.disableDevtoolDebugBuild": {
           "type": "boolean",

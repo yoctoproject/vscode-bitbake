@@ -248,7 +248,8 @@ export class BitbakeDriver {
   composeDevtoolIDECommand (recipe: string): string {
     const sdkImage = this.getBuildConfig('sdkImage')
     const sshTarget = this.getBuildConfig('sshTarget')
-    let command = `devtool ide-sdk -i code ${recipe} ${sdkImage}`
+    const ide = this.getBuildConfig('disableDevtoolCodeIdeSdk') === true ? 'none' : 'code'
+    let command = `devtool ide-sdk -i ${ide} ${recipe} ${sdkImage}`
     if (sshTarget !== undefined && sshTarget !== '') {
       command = appendCommandParam(command, `-t ${sshTarget}`)
     }

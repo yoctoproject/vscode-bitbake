@@ -13,6 +13,7 @@ export interface BitbakeBuildConfigSettings {
   sdkImage?: string
   name?: string
   disableDevtoolDebugBuild?: boolean
+  disableDevtoolCodeIdeSdk?: boolean
 }
 
 /// Defines the context of a bitbake workspace with all information to call bitbake
@@ -98,6 +99,7 @@ function expandBuildConfig (settings: Record<string, unknown>, variables: NodeJS
     commandWrapper: expandSettingString(settings.commandWrapper, variables),
     workingDirectory: expandSettingPath(settings.workingDirectory, variables),
     shellEnv: expandStringDict(toStringDict(settings.shellEnv), variables),
+    disableDevtoolCodeIdeSdk: typeof settings.disableDevtoolCodeIdeSdk === 'boolean' ? settings.disableDevtoolCodeIdeSdk : undefined,
     sdkImage: expandSettingString(settings.sdkImage, variables),
     sshTarget: expandSettingString(settings.sshTarget, variables),
     name: expandSettingString(settings.name, variables)
