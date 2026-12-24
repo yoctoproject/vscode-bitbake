@@ -206,6 +206,8 @@ Start by right-clicking on a recipe in the recipe tree view, or in the editor's 
 This feature allows you to modify the recipe's source code and rebuild it from within VSCode.
 More information and `devtool` and the eSDK in Yocto's [Application Development and the Extensible SDK (eSDK)](https://docs.yoctoproject.org/sdk-manual/)
 
+The extension adds `--debug-build` to `devtool modify` on BitBake 2.12.0 and newer. On older releases and in eSDK mode, it checks `devtool modify --help` for the option. Set `bitbake.disableDevtoolDebugBuild` to `true` to skip both the check and the flag.
+
 Once the workspace is set up, it will appear in the left panel. Use the contextual menu or the action buttons to build, update the recipe, or close ("reset") the workspace.
 
 ![Devtool Workspace](images/devtool.png)

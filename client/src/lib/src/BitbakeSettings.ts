@@ -37,6 +37,7 @@ export function loadBitbakeSettings (settings: Record<string, unknown>, workspac
 
   const expandedSettings: BitbakeSettings = {
     ...expandBuildConfig(settings, variables),
+    disableDevtoolDebugBuild: settings.disableDevtoolDebugBuild === true,
     pathToBitbakeFolder: expandSettingPath(settings.pathToBitbakeFolder, variables) ?? workspaceFolder,
     buildConfigurations: expandBuildConfigsSettings(settings.buildConfigurations, variables)
   }
