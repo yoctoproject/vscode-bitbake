@@ -15,7 +15,6 @@ import * as ProcessUtils from '../../../utils/ProcessUtils'
 import { LanguageClient } from 'vscode-languageclient/node'
 import { IPty } from 'node-pty'
 import { BitbakeScanResult } from '../../../lib/src/types/BitbakeScanResult'
-import { BitbakeSettings } from '../../../lib/src/BitbakeSettings'
 
 jest.mock('vscode')
 
@@ -114,8 +113,19 @@ describe('Devtool ide-sdk command', () => {
 
   it('should properly detect devtool modify options', async () => {
     // Test addDevtoolDebugBuild
-    expect(await addDevtoolDebugBuild('', {_bitbakeVersion: '3.0.0'} as BitbakeScanResult, {disableDevtoolDebugBuild: false} as BitbakeSettings, undefined as unknown as BitbakeDriver)).toBe(' --debug-build')
-    expect(await addDevtoolDebugBuild('', {_bitbakeVersion: '3.0.0'} as BitbakeScanResult, {disableDevtoolDebugBuild: true} as BitbakeSettings, undefined as unknown as BitbakeDriver)).toBe('')
-    expect(await addDevtoolDebugBuild('', {_bitbakeVersion: '1.0.0'} as BitbakeScanResult, {disableDevtoolDebugBuild: false} as BitbakeSettings, undefined as unknown as BitbakeDriver)).toBe('')
+    const driver = new BitbakeDriver()
+    expect(await addDevtoolDebugBuild('', {_bitbakeVersion: '3.0.0'} as BitbakeScanResult, driver)).toBe(' --debug-build')
+    driver.bitbakeSettings.disableDevtoolDebugBuild = true
+    expect(await addDevtoolDebugBuild('', {_bitbakeVersion: '3.0.0'} as BitbakeScanResult, driver)).toBe('')
+
+    driver.bitbakeSettings.disableDevtoolDebugBuild = false
+    jest.spyOn(driver, 'runBitbakeCommand').mockResolvedValue({} as IPty)
+    const help = jest.spyOn(ProcessUtils, 'finishProcessExecution')
+    help.mockResolvedValueOnce({ status: 0, stdout: Buffer.from('--no-overrides') } as childProcess.SpawnSyncReturns<Buffer>)
+    expect(await addDevtoolDebugBuild('', {_bitbakeVersion: '1.0.0'} as BitbakeScanResult, driver)).toBe('')
+
+    // Older releases can include a backport of --debug-build.
+    help.mockResolvedValueOnce({ status: 0, stdout: Buffer.from('--debug-build') } as childProcess.SpawnSyncReturns<Buffer>)
+    expect(await addDevtoolDebugBuild('', {_bitbakeVersion: '2.8.0'} as BitbakeScanResult, driver)).toBe(' --debug-build')
   })
 })
