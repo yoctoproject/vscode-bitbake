@@ -14,6 +14,18 @@ import { type ProcessFrontend, type ProcessSpawner, type ProcessRunOptions } fro
 import { createProcessMock } from '../../utils/processMock'
 
 describe('BitbakeDriver Tests', () => {
+  it('should use code by default for devtool ide-sdk', () => {
+    const driver = new BitbakeDriver()
+    driver.loadSettings({ sdkImage: 'image' })
+    expect(driver.composeDevtoolIDECommand('busybox')).toBe('devtool ide-sdk -i code busybox image')
+  })
+
+  it('should request a generic IDE configuration when devtoolIdeSdkIDE is none', () => {
+    const driver = new BitbakeDriver()
+    driver.loadSettings({ sdkImage: 'image', devtoolIdeSdkIDE: 'none' })
+    expect(driver.composeDevtoolIDECommand('busybox')).toBe('devtool ide-sdk -i none busybox image')
+  })
+
   it('should protect from shell injections', (done) => {
     const driver = new BitbakeDriver()
     const command = driver.composeBitbakeCommand({ recipes: [': ; printenv'], type: 'bitbake' })
