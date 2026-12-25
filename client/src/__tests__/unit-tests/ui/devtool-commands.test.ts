@@ -8,6 +8,7 @@ import type childProcess from 'child_process'
 import { BitbakeWorkspace } from '../../../ui/BitbakeWorkspace'
 import { BitBakeProjectScanner } from '../../../driver/BitBakeProjectScanner'
 import { mockVscodeExtensionContext } from '../../utils/vscodeMock'
+import { setBitbakeESDKMode } from '../../../driver/BitbakeESDK'
 import { BitbakeDriver } from '../../../driver/BitbakeDriver'
 import { addDevtoolDebugBuild, registerDevtoolCommands } from '../../../ui/DevtoolCommands'
 import { clientNotificationManager } from '../../../ui/ClientNotificationManager'
@@ -15,7 +16,6 @@ import * as ProcessUtils from '../../../utils/ProcessUtils'
 import { LanguageClient } from 'vscode-languageclient/node'
 import { IPty } from 'node-pty'
 import { BitbakeScanResult } from '../../../lib/src/types/BitbakeScanResult'
-import { BitbakeSettings } from '../../../lib/src/BitbakeSettings'
 
 jest.mock('vscode')
 
@@ -111,11 +111,42 @@ describe('Devtool ide-sdk command', () => {
     await commandPromise
     expect(informationMessageSpy).toHaveBeenCalledWith('Devtool workspace for busybox successfully configured', 'Open Workspace')
   })
+})
 
-  it('should properly detect devtool modify options', async () => {
-    // Test addDevtoolDebugBuild
-    expect(await addDevtoolDebugBuild('', {_bitbakeVersion: '3.0.0'} as BitbakeScanResult, {disableDevtoolDebugBuild: false} as BitbakeSettings, undefined as unknown as BitbakeDriver)).toBe(' --debug-build')
-    expect(await addDevtoolDebugBuild('', {_bitbakeVersion: '3.0.0'} as BitbakeScanResult, {disableDevtoolDebugBuild: true} as BitbakeSettings, undefined as unknown as BitbakeDriver)).toBe('')
-    expect(await addDevtoolDebugBuild('', {_bitbakeVersion: '1.0.0'} as BitbakeScanResult, {disableDevtoolDebugBuild: false} as BitbakeSettings, undefined as unknown as BitbakeDriver)).toBe('')
+describe('devtool modify --debug-build', () => {
+  afterEach(() => {
+    setBitbakeESDKMode(false)
+    jest.restoreAllMocks()
+  })
+
+  it.each([
+    { esdk: true, help: '  --debug-build', status: 0, expected: ' --debug-build' },
+    { esdk: false, help: '  --debug-build  Enable debug builds', status: 0, expected: ' --debug-build' },
+    { esdk: false, help: '  --no-overrides', status: 0, expected: '' },
+    { esdk: false, help: '  --debug-build', status: 1, expected: '' }
+  ])('checks devtool help for %j', async ({ esdk, help, status, expected }) => {
+    setBitbakeESDKMode(esdk)
+    const driver = new BitbakeDriver()
+    driver.loadSettings({})
+    const run = jest.spyOn(driver, 'runBitbakeCommand').mockResolvedValue({} as IPty)
+    jest.spyOn(ProcessUtils, 'finishProcessExecution').mockResolvedValue({
+      status, stdout: Buffer.from(help)
+    } as childProcess.SpawnSyncReturns<Buffer>)
+    const scan = { _bitbakeVersion: esdk ? '3.0.0' : '2.8.1' } as BitbakeScanResult
+    expect(await addDevtoolDebugBuild('devtool modify busybox', scan, driver)).toBe('devtool modify busybox' + expected)
+    expect(run).toHaveBeenCalledWith('devtool modify --help', expect.any(String))
+  })
+
+  it.each([
+    { version: '2.12.0', disabled: false, expected: ' --debug-build' },
+    { version: '3.0.0', disabled: true, expected: '' },
+    { version: '2.8.1', disabled: true, expected: '' }
+  ])('skips the probe for %j', async ({ version, disabled, expected }) => {
+    const driver = new BitbakeDriver()
+    driver.loadSettings({ disableDevtoolDebugBuild: disabled })
+    const run = jest.spyOn(driver, 'runBitbakeCommand').mockResolvedValue({} as IPty)
+    const scan = { _bitbakeVersion: version } as BitbakeScanResult
+    expect(await addDevtoolDebugBuild('', scan, driver)).toBe(expected)
+    expect(run).not.toHaveBeenCalled()
   })
 })

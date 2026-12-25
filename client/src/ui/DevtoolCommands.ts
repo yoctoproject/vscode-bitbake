@@ -10,7 +10,6 @@ import semver from 'semver'
 import { bitbakeESDKMode, configureDevtoolSDKFallback, generateCPPProperties } from '../driver/BitbakeESDK'
 import { type BitbakeDriver } from '../driver/BitbakeDriver'
 import { type BitBakeProjectScanner } from '../driver/BitBakeProjectScanner'
-import { type BitbakeSettings } from '../lib/src/BitbakeSettings'
 import { type BitbakeScanResult, type DevtoolWorkspaceInfo, type LayerInfo } from '../lib/src/types/BitbakeScanResult'
 import { logger } from '../lib/src/utils/OutputLogger'
 import { BITBAKE_BUILD_TIMEOUT, finishProcessExecution } from '../utils/ProcessUtils'
@@ -34,8 +33,8 @@ export function registerDevtoolCommands (context: vscode.ExtensionContext, bitba
 }
 
 // Exported for testing
-export async function addDevtoolDebugBuild(command: string, scanResult: BitbakeScanResult, settings: BitbakeSettings, bitbakeDriver: BitbakeDriver): Promise<string> {
-  if (await checkDevtoolDebugBuildAvailable(scanResult, bitbakeDriver) && !settings.disableDevtoolDebugBuild) {
+export async function addDevtoolDebugBuild (command: string, scanResult: BitbakeScanResult, bitbakeDriver: BitbakeDriver): Promise<string> {
+  if (!bitbakeDriver.bitbakeSettings.disableDevtoolDebugBuild && await checkDevtoolDebugBuildAvailable(scanResult, bitbakeDriver)) {
     command += ' --debug-build'
   }
   return command
@@ -46,7 +45,7 @@ async function devtoolModifyCommand (bitbakeWorkspace: BitbakeWorkspace, bitBake
   if (chosenRecipe !== undefined) {
     logger.debug(`Command: devtool-modify: ${chosenRecipe}`)
     let command = `devtool modify ${chosenRecipe}`
-    command = await addDevtoolDebugBuild(command, bitBakeProjectScanner.activeScanResult, bitBakeProjectScanner.bitbakeDriver.bitbakeSettings, bitBakeProjectScanner.bitbakeDriver)
+    command = await addDevtoolDebugBuild(command, bitBakeProjectScanner.activeScanResult, bitBakeProjectScanner.bitbakeDriver)
     const process = await bitBakeProjectScanner.bitbakeDriver.runBitbakeCommand(command, `Bitbake: Devtool Modify: ${chosenRecipe}`)
     process.onExit((event) => {
       if (event.exitCode === 0) {
@@ -122,15 +121,14 @@ async function checkIdeSdkAvailable (scanResult: BitbakeScanResult, bitbakeDrive
 }
 
 async function checkDevtoolDebugBuildAvailable (scanResult: BitbakeScanResult, bitbakeDriver: BitbakeDriver): Promise<boolean> {
-  if(!bitbakeESDKMode) {
-    // devtool debug-build appeared in Yocto version Walnascard
-    return bitbakeVersionAboveEqual(scanResult, '2.12.0')
-  } else {
-    const command = "devtool modify --help | grep '\\-\\-debug-build'"
-    const process = bitbakeDriver.runBitbakeCommand(command, 'Bitbake: Devtool debug-build: check')
-    const res = await finishProcessExecution(process)
-    return res.status === 0
+  if (!bitbakeESDKMode && bitbakeVersionAboveEqual(scanResult, '2.12.0')) {
+    return true
   }
+
+  // Older releases can backport --debug-build independently of the BitBake version.
+  const process = bitbakeDriver.runBitbakeCommand('devtool modify --help', 'Bitbake: Devtool debug-build: check')
+  const result = await finishProcessExecution(process)
+  return result.status === 0 && /(?:^|\s)--debug-build(?:\s|$)/m.test(result.stdout.toString())
 }
 
 function checkIdeSdkConfiguration (bitbakeDriver: BitbakeDriver): boolean {
