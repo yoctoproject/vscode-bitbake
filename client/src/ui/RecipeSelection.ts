@@ -103,6 +103,14 @@ export async function addActiveRecipe (
   const quickPickItems = recipes
     .filter((recipe) => !includeClasses || !bitbakeWorkspace.activeRecipes.some((active) => active.name === recipe.name && active.isClass === recipe.isClass))
     .map(recipeQuickPickItem)
+  if (includeClasses && bitBakeProjectScanner.activeScanResult._recipes.length > 0) {
+    const providers = await bitBakeProjectScanner.getVirtualProviders()
+    for (const { target, provider } of providers) {
+      if (quickPickItems.some(item => !item.isClass && item.name === provider)) {
+        quickPickItems.push({ label: target, description: provider, name: provider, isClass: false })
+      }
+    }
+  }
   let chosenRecipe: ActiveRecipe | undefined
 
   if (quickPickItems.length !== 0) {
