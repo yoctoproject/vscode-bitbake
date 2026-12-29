@@ -405,6 +405,28 @@ export class BitBakeProjectScanner {
     await this.scanForRecipesPath()
   }
 
+  async getVirtualProviders (): Promise<Array<{ target: string, provider: string }>> {
+    // Use BitBake's provider selection for the current configuration, including overrides.
+    const query = `import os, shutil, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(shutil.which("bitbake"))), "../lib"))
+import bb.tinfoil
+with bb.tinfoil.Tinfoil() as tinfoil:
+    tinfoil.prepare(quiet=2)
+    cache = tinfoil.cooker_data
+    targets = {target for provides in cache.fn_provides.values() for target in provides if target.startswith("virtual/")}
+    for target in sorted(targets):
+        filename = tinfoil.find_best_provider(target)[3]
+        if filename in cache.pkg_fn:
+            print(target, cache.pkg_fn[filename])`
+    try {
+      const output = await this.executeBitBakeCommand(`python3 -c "${query.replace(/"/g, '\\"')}"`)
+      return Array.from(output.matchAll(/^(virtual\/\S+) (\S+)$/gm), ([, target, provider]) => ({ target, provider }))
+    } catch (error) {
+      logger.error(`Failed to query virtual providers: ${error}`)
+      return []
+    }
+  }
+
   async scanOverrides (): Promise<void> {
     const output = await this.executeBitBakeCommand('bitbake-getvar OVERRIDES')
     const outerReg = /\nOVERRIDES="(.*)"\r?\n/

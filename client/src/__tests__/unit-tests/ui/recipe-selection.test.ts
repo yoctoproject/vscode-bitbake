@@ -29,6 +29,7 @@ function createScanner (
   classes: string[] = []
 ): BitBakeProjectScanner {
   return {
+    getVirtualProviders: jest.fn().mockResolvedValue([]),
     activeScanResult: {
       _workspaces: workspaces.map((name) => ({ name })),
       _recipes: recipes.map((name) => ({ name })),
@@ -66,6 +67,20 @@ describe('RecipeSelection', () => {
       ]),
       { placeHolder: 'Select bitbake recipe' }
     )
+  })
+
+  it('adds the selected virtual package provider to the workspace', async () => {
+    const workspace = createWorkspace()
+    const scanner = createScanner([], ['linux-yocto', 'linux-custom'])
+    jest.spyOn(scanner, 'getVirtualProviders').mockResolvedValue([
+      { target: 'virtual/kernel', provider: 'linux-custom' }
+    ])
+    jest.spyOn(vscode.window, 'showQuickPick').mockImplementation(async (items) =>
+      (await items).find(item => item.label === 'virtual/kernel') as never
+    )
+
+    await expect(addActiveRecipe(workspace, scanner, undefined, true)).resolves.toEqual({ name: 'linux-custom', isClass: false })
+    expect(workspace.addActiveRecipe).toHaveBeenCalledWith('linux-custom', false)
   })
 
   it('adds a recipe selected from the scanned recipes', async () => {
