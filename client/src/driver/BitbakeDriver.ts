@@ -24,6 +24,7 @@ export class BitbakeDriver {
   bitbakeProcess: IPty | undefined
   bitbakeProcessCommand: string | undefined
   private bitbakeSettingsSane = false
+  private bitbakeSettingsErrorReason: string | undefined
   private bitbakeSettingsError: string | undefined
   onBitbakeProcessChange: EventEmitter = new EventEmitter()
   onBitbakeSettingsSanityChange: EventEmitter = new EventEmitter()
@@ -74,6 +75,10 @@ export class BitbakeDriver {
     return this.bitbakeSettingsSane
   }
 
+  getBitbakeSettingsErrorReason (): string | undefined {
+    return this.bitbakeSettingsErrorReason
+  }
+
   getBitbakeSettingsError (): string | undefined {
     return this.bitbakeSettingsError
   }
@@ -82,8 +87,9 @@ export class BitbakeDriver {
     this.setBitbakeSettingsSanity(true)
   }
 
-  private setBitbakeSettingsSanity (sane: boolean, error?: string): void {
+  private setBitbakeSettingsSanity (sane: boolean, error?: string, reason?: string): void {
     this.bitbakeSettingsSane = sane
+    this.bitbakeSettingsErrorReason = reason
     this.bitbakeSettingsError = error
     this.onBitbakeSettingsSanityChange.emit('change', { sane, error })
   }
@@ -172,14 +178,14 @@ export class BitbakeDriver {
 
   async checkBitbakeSettingsSanity (): Promise<boolean> {
     if (!fs.existsSync(this.bitbakeSettings.pathToBitbakeFolder)) {
-      this.setBitbakeSettingsSanity(false, 'Bitbake folder not found on disk.')
+      this.setBitbakeSettingsSanity(false, `BitBake folder not found on disk: ${this.bitbakeSettings.pathToBitbakeFolder}`, 'Wrong pathToBitbakeFolder')
       return false
     }
 
     const workingDirectory = this.getBuildConfig('workingDirectory')
     if (typeof workingDirectory === 'string' && !fs.existsSync(workingDirectory)) {
       // If it is not defined, then we will use the workspace folder which is always valid
-      this.setBitbakeSettingsSanity(false, 'Working directory does not exist.')
+      this.setBitbakeSettingsSanity(false, `Working directory does not exist: ${workingDirectory}`, 'Wrong workingDirectory')
       return false
     }
 
@@ -190,7 +196,7 @@ export class BitbakeDriver {
     const outLines = ret.stdout.toString().split(/\r?\n/g)
 
     if (outLines.filter((line) => /devtool$/.test(line)).length === 0) {
-      this.setBitbakeSettingsSanity(false, 'devtool not found in $PATH\nSee Bitbake Terminal for command output.')
+      this.setBitbakeSettingsSanity(false, 'devtool not found in $PATH\nSee Bitbake Terminal for command output.', 'Incorrect PATH')
       return false
     }
 

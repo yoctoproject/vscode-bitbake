@@ -121,11 +121,13 @@ export class BitbakeStatusBar {
       this.statusBarItem.backgroundColor = new vscode.ThemeColor('statusBarItem.prominentBackground')
       return
     }
-    if (!this.bitbakeProjectScanner.bitbakeDriver.isBitbakeSettingsSane()) {
-      this.statusBarItem.text = '$(warning) BitBake: not configured'
+    const driver = this.bitbakeProjectScanner.bitbakeDriver
+    if (!driver.isBitbakeSettingsSane()) {
+      const reason = driver.getBitbakeSettingsErrorReason() ?? 'not configured'
+      this.statusBarItem.text = `$(warning) BitBake: ${reason}`
       this.statusBarItem.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground')
       this.statusBarItem.command = 'bitbakeRecipes.focus'
-      this.statusBarItem.tooltip = this.bitbakeProjectScanner.bitbakeDriver.getBitbakeSettingsError() ?? 'BitBake settings have not been validated yet'
+      this.statusBarItem.tooltip = driver.getBitbakeSettingsError() ?? 'BitBake settings have not been validated yet'
     } else if (this.scanExitCode !== 0) {
       this.statusBarItem.text = '$(error) BitBake: Parsing error'
       this.statusBarItem.backgroundColor = new vscode.ThemeColor('statusBarItem.errorBackground')
