@@ -28,7 +28,14 @@ export class BitbakePseudoTerminal implements vscode.Pseudoterminal, ProcessFron
   private dimensions: vscode.TerminalDimensions | undefined
 
   readonly parentTerminal: BitbakeTerminal | undefined
-  private cancel: KillProcessFunction = async (child) => { child.kill() }
+  private closed = false
+  private execution: {
+    process: Promise<IPty>
+    child?: IPty
+    cancel: KillProcessFunction
+    cancelStartup?: () => void
+    cancellation?: Promise<void>
+  } | undefined
   private didOpen!: () => void
   private readonly ready = new Promise<void>((resolve) => { this.didOpen = resolve })
 
@@ -50,8 +57,9 @@ export class BitbakePseudoTerminal implements vscode.Pseudoterminal, ProcessFron
   }
 
   private resizePty (): void {
-    void this.process?.then((process) => {
-      if (this.dimensions === undefined) { return }
+    const execution = this.execution
+    void execution?.process.then((process) => {
+      if (this.execution !== execution || this.dimensions === undefined) { return }
       process?.resize(this.dimensions.columns, this.dimensions.rows)
     }, () => {
       // runProcess reports spawn failures; a queued resize has no process to update.
@@ -59,14 +67,18 @@ export class BitbakePseudoTerminal implements vscode.Pseudoterminal, ProcessFron
   }
 
   async close (): Promise<void> {
-    this.removeFromPool()
+    this.closed = true
+    this.execution?.cancelStartup?.()
+    // Keep an unresolved child in the pool so it cannot be lost or reused.
+    if (!this.isBusy()) { this.removeFromPool() }
     if (this.isBusy()) {
       await this.cancelProcess()
     }
   }
 
   handleInput (data: string): void {
-    if (this.process === undefined) {
+    if (this.execution === undefined) {
+      this.closed = true
       this.closeEmitter.fire(0)
       this.removeFromPool()
     } else {
@@ -84,24 +96,38 @@ export class BitbakePseudoTerminal implements vscode.Pseudoterminal, ProcessFron
     if (index !== -1) { bitbakeTerminals.splice(index, 1) }
   }
 
-  private process: Promise<IPty> | undefined
-
   isBusy (): boolean {
-    return this.process !== undefined
+    return this.execution !== undefined
   }
 
   constructor (parentTerminal?: BitbakeTerminal) {
     this.parentTerminal = parentTerminal
   }
 
-  private async cancelProcess (): Promise<void> {
-    const pending = this.process
-    if (pending === undefined) { return }
+  private async cancelProcess (execution = this.execution): Promise<void> {
+    if (execution === undefined || this.execution !== execution) { return }
+    if (execution.cancellation !== undefined) { return await execution.cancellation }
+    execution.cancellation = (async () => {
+      let child: IPty
+      try {
+        child = await execution.process
+      } catch {
+        // Attachment can fail after acquisition. Public startup rejection must not lose custody.
+        if (execution.child === undefined) { return }
+        child = execution.child
+      }
+      if (this.execution !== execution) { return }
+      try {
+        await execution.cancel(child)
+      } catch (error) {
+        logger.error('Failed to cancel process: ' + String(error))
+      }
+    })()
     try {
-      const child = await pending
-      if (this.process === pending) { await this.cancel(child) }
-    } catch {
-      // There is nothing to cancel if spawning failed.
+      await execution.cancellation
+    } finally {
+      // Resolution does not prove exit. Permit an explicit later retry.
+      execution.cancellation = undefined
     }
   }
 
@@ -111,56 +137,150 @@ export class BitbakePseudoTerminal implements vscode.Pseudoterminal, ProcessFron
 
   public async runProcess (spawn: ProcessSpawner, command: string, options: ProcessRunOptions = {}): Promise<IPty> {
     const terminalName = options.name
-    if (this.process !== undefined) {
+    if (this.execution !== undefined) {
       throw new Error('Process already running')
     }
+    if (this.closed) { throw new Error('Terminal is closed') }
 
-    this.cancel = options.cancel ?? (async (child) => { child.kill() })
     // Reserve this frontend synchronously, including while the process is queued.
-    this.process = this.ready.then(async () => await spawn(this.dimensions))
-    let processResolved: IPty
-    try {
-      processResolved = await this.process
-    } catch (error) {
-      this.process = undefined
+    let resolve!: (child: IPty) => void
+    let reject!: (error: unknown) => void
+    const execution = {
+      process: new Promise<IPty>((resolveProcess, rejectProcess) => {
+        resolve = resolveProcess
+        reject = rejectProcess
+      }),
+      child: undefined as IPty | undefined,
+      cancel: options.cancel ?? (async (child: IPty) => { child.kill() }),
+      cancelStartup: options.cancellationToken === undefined ? undefined : () => { cancelStartup() }
+    }
+    this.execution = execution
+    let spawnStarted = false
+    let cancellationSubscription: vscode.Disposable | undefined
+    let dataSubscription: vscode.Disposable | undefined
+    let listener: vscode.Disposable | undefined
+    let exitSubscription: vscode.Disposable | undefined
+    let attachmentFailed = false
+
+    const dispose = (subscription: vscode.Disposable | undefined): void => {
+      try {
+        subscription?.dispose()
+      } catch (error) {
+        logger.error('Failed to dispose process subscription: ' + String(error))
+      }
+    }
+    const disposeData = (): void => {
+      const subscriptions = [dataSubscription, listener]
+      dataSubscription = listener = undefined
+      subscriptions.forEach(dispose)
+    }
+
+    const release = (): void => {
+      if (this.execution !== execution) { return }
+      dispose(cancellationSubscription)
+      cancellationSubscription = undefined
+      this.execution = undefined
+      if (this.closed) { this.removeFromPool() }
+    }
+    const fail = (error: unknown): void => {
+      if (this.execution !== execution) { return }
+      reject(error)
+      attachmentFailed = true
+      disposeData()
+      if (execution.child === undefined) { release() }
       this.lastExitCode = -1
       this.output(emphasisedAsterisk + ' Failed to start process: ' + String(error) + endOfLine)
-      if (this.isTaskTerminal()) { this.closeEmitter.fire(-1) }
-      throw error
-    }
-    this.resizePty()
-
-    processResolved.onData((data) => {
-      this.output(data.toString())
-      if (this.isTaskTerminal()) {
-        this.outputDataString += data.toString()
-      }
-    })
-    const listener = processResolved.onData(() => {
-      // I wanted to use appropriate events like process.on('spawn') or terminal.open() but they are not triggered at the right time for
-      // the terminal to be ready to receive input
-      this.output(emphasisedAsterisk + ' Executing command: ' + command + endOfLine)
-      listener.dispose()
-    })
-
-    processResolved.onExit((event) => {
-      this.lastExitCode = event.exitCode ?? -1
-      this.process = undefined
-      if (event.exitCode !== 0) {
-        this.output(emphasisedAsterisk + ' Process failed with code ' + event.exitCode + endOfLine)
-        if (!this.isTaskTerminal()) {
-          this.changeNameEmitter.fire('✖ ' + terminalName)
-          this.parentTerminal?.terminal?.show()
-        }
+      if (execution.child === undefined) {
+        if (this.isTaskTerminal()) { this.closeEmitter.fire(-1) }
       } else {
-        this.output(emphasisedAsterisk + ' Process exited successfully' + endOfLine)
-        if (!this.isTaskTerminal()) { this.changeNameEmitter.fire('✔ ' + terminalName) }
+        if (exitSubscription === undefined) {
+          this.output(emphasisedAsterisk + ' Cannot observe process exit; terminal remains reserved until exit can be confirmed.' + endOfLine)
+        }
+        void this.cancelProcess(execution)
       }
-      if (!this.isTaskTerminal()) { this.output(emphasisedAsterisk + ' Terminal will be reused by BitBake, press any key to close it.' + endOfLine) }
-      if (this.isTaskTerminal()) { this.closeEmitter.fire(event.exitCode ?? -1) }
-    })
+    }
 
-    return processResolved
+    const attach = (child: IPty): void => {
+      execution.child = child
+      try {
+        // Establish exit observation before any fallible data attachment.
+        exitSubscription = child.onExit((event) => {
+          if (this.execution !== execution) { return }
+          disposeData()
+          dispose(exitSubscription)
+          release()
+          this.lastExitCode = event.exitCode ?? -1
+          if (event.exitCode !== 0) {
+            this.output(emphasisedAsterisk + ' Process failed with code ' + event.exitCode + endOfLine)
+            if (!this.isTaskTerminal()) {
+              this.changeNameEmitter.fire('✖ ' + terminalName)
+              if (!this.closed) { this.parentTerminal?.terminal?.show() }
+            }
+          } else {
+            this.output(emphasisedAsterisk + ' Process exited successfully' + endOfLine)
+            if (!this.isTaskTerminal()) { this.changeNameEmitter.fire('✔ ' + terminalName) }
+          }
+          if (!this.isTaskTerminal()) { this.output(emphasisedAsterisk + ' Terminal will be reused by BitBake, press any key to close it.' + endOfLine) }
+          if (this.isTaskTerminal()) { this.closeEmitter.fire(event.exitCode ?? -1) }
+        })
+        dataSubscription = child.onData((data) => {
+          if (this.execution !== execution || attachmentFailed) { return }
+          this.output(data.toString())
+          if (this.isTaskTerminal()) {
+            this.outputDataString += data.toString()
+          }
+        })
+        listener = child.onData(() => {
+          if (this.execution !== execution || attachmentFailed) { return }
+          // First output is the existing signal that the terminal can present the command.
+          this.output(emphasisedAsterisk + ' Executing command: ' + command + endOfLine)
+          const subscription = listener
+          listener = undefined
+          dispose(subscription)
+        })
+      } catch (error) {
+        fail(error)
+        return
+      }
+      resolve(child)
+      this.resizePty()
+    }
+
+    const cancelStartup = (): void => {
+      if (this.execution !== execution) { return }
+      if (spawnStarted) {
+        // Once spawn has been invoked, retain custody and wait for its child.
+        void this.cancelProcess(execution)
+        return
+      }
+      release()
+      reject(new vscode.CancellationError())
+    }
+    if (options.cancellationToken?.isCancellationRequested === true) {
+      cancelStartup()
+    } else {
+      cancellationSubscription = options.cancellationToken?.onCancellationRequested(cancelStartup)
+      if (this.execution !== execution) { dispose(cancellationSubscription) }
+    }
+
+    void this.ready.then(() => {
+      if (this.execution !== execution) { return }
+      // Recheck at the spawn boundary, even if token delivery is deferred.
+      if (options.cancellationToken?.isCancellationRequested === true) {
+        cancelStartup()
+        return
+      }
+      spawnStarted = true
+      const child = spawn(this.dimensions)
+      // node-pty events do not replay. Attach before yielding when spawn is synchronous.
+      if ('then' in child) {
+        return child.then(attach)
+      } else {
+        attach(child)
+      }
+    }).catch(fail)
+
+    return await execution.process
   }
 }
 
@@ -183,9 +303,9 @@ export class BitbakeTerminal {
     const terminalName = options.name ?? 'BitBake'
     const terminal = bitbakeTerminals.find(t => !t.pty.isBusy()) ?? new BitbakeTerminal(terminalName)
     terminal.pty.changeNameEmitter.fire(terminalName)
-    return await terminal.pty.runProcess(async (dimensions) => {
+    return await terminal.pty.runProcess((dimensions) => {
       if (options.background !== true) { terminal.terminal.show() }
-      return await spawn(dimensions)
+      return spawn(dimensions)
     }, command, { ...options, name: terminalName })
   }
 

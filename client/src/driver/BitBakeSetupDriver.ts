@@ -26,7 +26,7 @@ export class BitBakeSetupDriver {
     this.bitbakeSetupPath = expandSettingPath(settings.bitbakeSetupPath, variables)
   }
 
-  async runBitbakeSetupCommand (args: string[], terminalName: string, isBackground: boolean = false): Promise<IPty> {
+  async runBitbakeSetupCommand (args: string[], terminalName: string, isBackground: boolean = false, frontend: ProcessFrontend = this.processFrontend): Promise<IPty> {
     const env = { ...process.env }
     if (this.bitbakeSetupPath !== undefined) {
       env.PATH = [this.bitbakeSetupPath, env.PATH]
@@ -37,8 +37,8 @@ export class BitBakeSetupDriver {
     const shell = process.env.SHELL ?? '/bin/sh'
     const script = `exec ${BITBAKE_SETUP_EXECUTABLE} "$@"`
 
-    return await this.processFrontend.runProcess(
-      async () => pty.spawn(shell, ['-c', script, BITBAKE_SETUP_EXECUTABLE, ...args], { env }),
+    return await frontend.runProcess(
+      () => pty.spawn(shell, ['-c', script, BITBAKE_SETUP_EXECUTABLE, ...args], { env }),
       script,
       {
         name: terminalName,

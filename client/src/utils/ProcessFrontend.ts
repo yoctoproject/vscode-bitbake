@@ -4,6 +4,7 @@
  * ------------------------------------------------------------------------------------------ */
 
 import { type IPty } from 'node-pty'
+import { type CancellationToken } from 'vscode'
 import { type KillProcessFunction } from './ProcessUtils'
 
 export interface ProcessDimensions {
@@ -12,12 +13,13 @@ export interface ProcessDimensions {
 }
 
 // Deferred spawning lets the frontend reserve a terminal and obtain its dimensions first.
-export type ProcessSpawner = (dimensions: ProcessDimensions | undefined) => Promise<IPty>
+export type ProcessSpawner = (dimensions: ProcessDimensions | undefined) => IPty | Promise<IPty>
 
 export interface ProcessRunOptions {
   name?: string
   background?: boolean
   cancel?: KillProcessFunction
+  cancellationToken?: CancellationToken
 }
 
 export interface ProgramRunOptions extends ProcessRunOptions {
